@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/vite.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover, maximum-scale=1.0, minimum-scale=1.0" />
+    <!-- Mobil web app için meta etiketleri -->
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <!-- Mobil kaydırma için özel stil -->
+    <style>
+      html, body {
+        height: 100% !important;
+        overflow-y: auto !important;
+        -webkit-overflow-scrolling: touch !important;
+        position: relative !important;
+        touch-action: pan-y !important;
+        overscroll-behavior-y: auto !important;
+        margin: 0;
+        padding: 0;
+      }
+      
+      #root {
+        min-height: 100vh;
+        height: auto !important;
+        overflow-y: auto !important;
+        -webkit-overflow-scrolling: touch !important;
+        touch-action: pan-y !important;
+      }
+      
+      /* iOS için özel düzeltme */
+      @supports (-webkit-touch-callout: none) {
+        body, html {
+          height: -webkit-fill-available !important;
+        }
+        #root {
+          min-height: -webkit-fill-available !important;
+        }
+      }
+    </style>
+    <title>ADiSTOW - Restoran Adisyon Sistemi</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+    <!-- Mobil kaydırma için özel script -->
+    <script>
+      // Mobil kaydırma düzeltmesi
+      document.addEventListener('DOMContentLoaded', function() {
+        // iOS için viewport yüksekliği düzeltmesi
+        function fixMobileHeight() {
+          document.documentElement.style.setProperty('--app-height', `${window.innerHeight}px`);
+        }
+        window.addEventListener('resize', fixMobileHeight);
+        fixMobileHeight();
+        
+        // Kaydırma alanlarını optimize et
+        function optimizeScrollAreas() {
+          document.querySelectorAll('.scrollable-area, .overflow-y-auto, .overflow-auto, [data-scrollable]').forEach(el => {
+            el.style.overflowY = 'auto';
+            el.style.touchAction = 'pan-y';
+            el.style.webkitOverflowScrolling = 'touch';
+            el.style.overscrollBehaviorY = 'auto';
+            el.style.willChange = 'transform';
+            el.style.position = 'relative';
+          });
+        }
+        
+        // Sayfa yüklendiğinde ve etkileşimlerde kaydırma alanlarını optimize et
+        window.addEventListener('load', optimizeScrollAreas);
+        document.addEventListener('click', optimizeScrollAreas);
+        document.addEventListener('touchstart', optimizeScrollAreas, {passive: true});
+      });
+    </script>
+  </body>
+</html>

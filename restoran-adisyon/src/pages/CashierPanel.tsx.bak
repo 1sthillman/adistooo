@@ -1,0 +1,1906 @@
+import React, { useState, useEffect, useMemo, useCallback } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { supabase } from '../lib/supabase'
+import { useAuthStore } from '../stores/authStore'
+import { playNotificationSound, showInAppNotification, setUserRole } from '../utils/audioNotifications'
+import { printThermalReceipt } from '../utils/receiptPrinter'
+import type { Order as OrderType } from '../types/order'
+import { toast } from 'sonner'
+import { 
+  CreditCard,
+  Banknote,
+  Bell,
+  Search,
+  CheckCircle,
+  User,
+  Settings,
+  Receipt,
+  Printer,
+  Clock,
+  ArrowRight,
+  ArrowLeft,
+  X
+} from 'lucide-react'
+import { motion } from 'framer-motion'
+import { 
+  PageLayout, 
+  Card, 
+  CardContent, 
+  CardHeader, 
+  CardFooter,
+  Button, 
+  StatusBadge,
+  AnimatedSection,
+  StatCard
+} from '../components/ui/Layouts'
+
+// Masa tipi
+interface Table {
+  id: string
+  table_number: number
+  name: string
+  status: 'empty' | 'active' | 'ready' | 'delivered' | 'served'
+  category_id: string | null
+  restaurant_id: string
+  current_order_id: string | undefined
+  category?: {
+    id: string
+    name: string
+  } | null
+}
+
+// Sipariş tipi
+interface Order {
+  id: string
+  restaurant_id: string
+  table_id: string
+  waiter_id: string
+  status: 'pending' | 'preparing' | 'ready' | 'delivered' | 'paid'
+  created_at: string
+  items: OrderItem[]
+  total_amount: number
+  notes?: string | null
+  table?: Table
+  waiter?: {
+    full_name: string
+  }
+}
+
+// Sipariş öğesi tipi
+interface OrderItem {
+  id: string
+  order_id: string
+  product_id: string
+  quantity: number
+  price: number
+  status: 'pending' | 'preparing' | 'ready' | 'delivered' | 'paid'
+  notes?: string | null
+  options?: string[] | string | null  // String (JSON) veya dizi olabilir
+  product?: {
+    name: string
+    description: string | null
+    price: number
+    image_url: string | null
+    options?: string[] | string | null
+  }
+}
+
+// Ödeme tipi
+interface Payment {
+  id: string
+  order_id: string
+  amount: number
+  payment_method?: 'cash' | 'card'
+  payment_type?: 'cash' | 'card'
+  method?: 'cash' | 'card'  // veritabanında bu isimle tanımlı
+  type?: 'cash' | 'card'    // veritabanında bu isimle tanımlı
+  status: 'completed' | 'refunded'
+  created_at: string
+}
+
+export function CashierPanel() {
+  const navigate = useNavigate();
+  const [activeTab, setActiveTab] = useState<'tables' | 'payments' | 'settings' | 'profile'>('tables')
+  const [tables, setTables] = useState<Table[]>([])
+  const [orders, setOrders] = useState<Order[]>([])
+  const [payments, setPayments] = useState<Payment[]>([])
+  const [selectedTable, setSelectedTable] = useState<Table | null>(null)
+  const [selectedOrder, setSelectedOrder] = useState<Order | null>(null)
+  const [isLoading, setIsLoading] = useState(true)
+  const [searchTerm, setSearchTerm] = useState('')
+  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'card'>('cash')
+  const [cashAmount, setCashAmount] = useState<number>(0)
+  const [showPaymentModal, setShowPaymentModal] = useState(false)
+  const [showTableDrawer, setShowTableDrawer] = useState(false)
+  const [notifications] = useState<{id: string; message: string; time: string}[]>([
+    {id: '1', message: 'Masa 5 ödemesi alındı', time: '2 dakika önce'},
+    {id: '2', message: 'Masa 3 servis edildi', time: '15 dakika önce'},
+  ])
+  
+  const { restaurant, user } = useAuthStore()
+  
+  useEffect(() => {
+    // Kullanıcı rolünü ayarla - Kasiyer paneli
+    setUserRole('cashier');
+    
+    if (restaurant?.id) {
+      // Android'de bildirimleri istemiyoruz, çünkü çökmeye sebep oluyor
+      console.log('Android platformunda bildirim izinleri atlandı.');
+      
+      // İlk yükleme için setTimeout kullanarak UI'ın bloke olmasını engelle
+      setTimeout(() => {
+        loadTables()
+      }, 100);
+      
+      setTimeout(() => {
+        loadOrders()
+      }, 300);
+      
+      setTimeout(() => {
+        loadPayments()
+      }, 500);
+      
+      // Realtime aboneliği
+      const tablesSubscription = supabase
+        .channel('tables-channel-all-cashier')
+        .on('postgres_changes', { 
+          event: '*', 
+          schema: 'public', 
+          table: 'tables',
+          filter: `restaurant_id=eq.${restaurant.id}`
+        }, (payload) => {
+          console.log('Kasiyer paneli: Masa değişikliği algılandı:', payload)
+          
+          // Anlık masa güncelleme fonksiyonunu çağır
+          handleRealtimeTableUpdate(payload);
+          
+          // Siparişleri ve ödemeleri güncelle
+          loadOrders();
+          loadPayments();
+        })
+        .subscribe()
+      
+      const ordersSubscription = supabase
+        .channel('orders-channel-all-cashier')
+        .on('postgres_changes', { 
+          event: '*', 
+          schema: 'public', 
+          table: 'orders',
+          filter: `restaurant_id=eq.${restaurant.id}`
+        }, (payload) => {
+          console.log('Kasiyer paneli: Sipariş değişikliği algılandı:', payload)
+          
+          // Anlık sipariş güncelleme için özel fonksiyonu çağır
+          handleRealtimeOrderUpdate(payload);
+          
+          // Sipariş durumuna göre bildirim göster
+          if (payload.new && payload.old && typeof payload.new === 'object' && typeof payload.old === 'object') {
+            // Sipariş güncellendi
+            if (payload.new && 'status' in payload.new && 'status' in payload.old) {
+              // Sipariş servis edildi bildirimi - sadece yeni servis edilenler için
+              if (payload.new.status === 'served' && payload.old.status !== 'served') {
+                // Sipariş servis edildi bildirimi
+                playNotificationSound('order_served');
+                
+                // Masa bilgisini bul
+                if (payload.new && typeof payload.new === 'object' && 'table_id' in payload.new && payload.new.table_id) {
+                  const tableId = payload.new.table_id as string;
+                  
+                  // Masa bilgisini bul
+                  supabase
+                    .from('tables')
+                    .select('table_number, name')
+                    .eq('id', tableId)
+                    .single()
+                    .then(({ data: table, error }) => {
+                      if (!error && table) {
+                        // Masa seçili değilse otomatik olarak seç
+                        if (!selectedTable) {
+                          // Masa detaylarını al ve seç
+                          supabase
+                            .from('tables')
+                            .select('*, categories(*)')
+                            .eq('id', tableId)
+                            .single()
+                            .then(({ data: fullTable }) => {
+                              if (fullTable) {
+                                setSelectedTable(fullTable);
+                                
+                                // Bu masaya ait siparişleri al
+                                const tableOrders = orders.filter(order => order.table_id === tableId);
+                                if (tableOrders.length > 0) {
+                                  setSelectedOrder(tableOrders[0]);
+                                }
+                              }
+                            });
+                        }
+                        
+                        // Uygulama içi bildirim göster - tarayıcı bildirimi yerine
+                        showInAppNotification('order_served', table.table_number);
+                      }
+                    });
+                }
+              }
+            }
+          }
+          
+          // Masaları ve ödemeleri de güncelle
+          loadTables();
+          loadPayments();
+        })
+        .subscribe()
+        
+      const paymentsSubscription = supabase
+        .channel('payments-channel-all')
+        .on('postgres_changes', { 
+          event: '*', 
+          schema: 'public', 
+          table: 'payments',
+          filter: `restaurant_id=eq.${restaurant.id}`
+        }, (payload) => {
+          console.log('Kasiyer paneli: Ödeme değişikliği algılandı:', payload)
+          // Ödeme değişikliklerinde ödemeleri ve istatistikleri güncelle
+          loadPayments()
+          
+          // Yeni ödeme eklendiyse sesli bildirim çal
+          if (payload.eventType === 'INSERT') {
+            playNotificationSound('payment_received')
+          }
+        })
+        .subscribe()
+      
+      // Günlük ciro sıfırlama için timer
+      const midnightReset = setInterval(() => {
+        const now = new Date()
+        // Gece yarısını kontrol et (00:00:00)
+        if (now.getHours() === 0 && now.getMinutes() === 0 && now.getSeconds() === 0) {
+          console.log('Günlük ciro sıfırlanıyor...')
+          loadPayments() // Yeni gün için ödemeleri yeniden yükle
+        }
+      }, 1000) // Her saniye kontrol et
+      
+      return () => {
+        supabase.removeChannel(tablesSubscription)
+        supabase.removeChannel(ordersSubscription)
+        supabase.removeChannel(paymentsSubscription)
+        clearInterval(midnightReset)
+      }
+    }
+  }, [restaurant?.id])
+  
+  // Masaları yükle - memoized
+  const loadTables = useCallback(async () => {
+    try {
+      setIsLoading(true)
+      
+      const { data, error } = await supabase
+        .from('tables')
+        .select('*, categories(id, name)')
+        .eq('restaurant_id', restaurant?.id)
+        .in('status', ['served'])
+      
+      if (error) throw error
+      setTables(data || [])
+      
+    } catch (err: any) {
+      console.error('Masalar yüklenirken hata:', err)
+    } finally {
+      setIsLoading(false)
+    }
+  }, [restaurant?.id]);
+  
+  // Anlık masa güncelleme fonksiyonu - Realtime için - memoized
+  const handleRealtimeTableUpdate = useCallback((payload: any) => {
+    console.log('Realtime masa güncellemesi alındı:', payload)
+    
+    if (!payload.new || !payload.new.id) return
+    
+    // Masa güncellendi
+    if (payload.eventType === 'UPDATE') {
+      const updatedTable = payload.new
+      
+      // İlgi duyulan durumlar
+      if (!['served'].includes(updatedTable.status)) return;
+      
+      // Kategori bilgisini almak için ek sorgu yap
+      supabase
+        .from('tables')
+        .select('*, categories(*)')
+        .eq('id', updatedTable.id)
+        .single()
+        .then(({ data: tableWithCategory, error }) => {
+          if (!error && tableWithCategory) {
+            console.log('Güncellenen masa detayları:', tableWithCategory)
+            
+            // Mevcut masaları güncelle
+            setTables(currentTables => {
+              // Eğer masa zaten listede varsa güncelle
+              const tableExists = currentTables.some(table => table.id === tableWithCategory.id)
+              
+              if (tableExists) {
+                return currentTables.map(table => 
+                  table.id === tableWithCategory.id ? tableWithCategory : table
+                )
+              } else {
+                // Yeni masayı ekle (sadece servis edilmiş masalar için)
+                return [...currentTables, tableWithCategory]
+              }
+            })
+          }
+        })
+    }
+    
+    // Yeni masa eklendi - servis edilmiş olarak
+    else if (payload.eventType === 'INSERT' && payload.new.status === 'served') {
+      const newTable = payload.new
+      
+      // Kategori bilgisini almak için ek sorgu yap
+      supabase
+        .from('tables')
+        .select('*, categories(*)')
+        .eq('id', newTable.id)
+        .single()
+        .then(({ data: tableWithCategory, error }) => {
+          if (!error && tableWithCategory) {
+            console.log('Yeni masa detayları:', tableWithCategory)
+            
+            // Mevcut masalara ekle
+            setTables(currentTables => [...currentTables, tableWithCategory])
+          }
+        })
+    }
+    
+    // Masa silindi veya durumu değişti
+    else if (payload.eventType === 'DELETE' || 
+            (payload.eventType === 'UPDATE' && payload.new.status !== 'served')) {
+      const tableId = payload.old?.id || payload.new?.id
+      if (tableId) {
+        console.log(`Masa durumu değişti veya silindi, UI'dan kaldırılıyor: ${payload.new?.table_number || 'Bilinmeyen masa'}`)
+        
+        // Masayı listeden çıkar
+        setTables(currentTables => currentTables.filter(table => table.id !== tableId))
+        
+        // Eğer bu masa seçili ise, seçimi temizle
+        if (selectedTable && selectedTable.id === tableId) {
+          console.log(`Seçili masa değişti/silindi, seçimi temizliyorum: ${selectedTable.table_number}`)
+          setSelectedOrder(null)
+          setSelectedTable(null)
+          setShowTableDrawer(false)
+        }
+      }
+    }
+  }
+  
+  // Siparişleri yükle - performans optimizasyonu ile
+  const loadOrders = useCallback(async () => {
+    try {
+      // Son 3 günlük siparişleri getir (performans için)
+      const threeDaysAgo = new Date()
+      threeDaysAgo.setDate(threeDaysAgo.getDate() - 3)
+      const threeDaysAgoStr = threeDaysAgo.toISOString()
+      
+      // Sadece aktif ve servis edilmiş siparişleri yükle - performans için
+      const { data, error } = await supabase
+        .from('orders')
+        .select(`
+          *,
+          table:tables(*),
+          waiter:users(full_name),
+          items:order_items(
+            *,
+            product:products(name, price)
+          )
+        `)
+        .eq('restaurant_id', restaurant?.id)
+        .in('status', ['active', 'delivered', 'ready', 'served']) // Sadece aktif siparişler
+        .gte('created_at', threeDaysAgoStr) // Son 3 günlük siparişler
+        .order('created_at', { ascending: false })
+      
+      if (error) throw error
+      
+      // Siparişlerin toplam tutarlarını doğru hesapla
+      const processedOrders = data?.map(order => {
+        // Sipariş öğelerinden toplam tutarı hesapla
+        if (order.items && order.items.length > 0) {
+          let calculatedTotal = 0
+          order.items.forEach((item: OrderItem) => {
+            calculatedTotal += item.price * item.quantity
+          })
+          
+          // Eğer hesaplanan tutar kayıtlı tutardan farklıysa, düzelt
+          if (calculatedTotal !== order.total_amount) {
+            console.log(`Sipariş ${order.id} tutarı düzeltildi: ${calculatedTotal} (önceki: ${order.total_amount})`)
+            order.total_amount = calculatedTotal
+          }
+        }
+        return order
+      }) || []
+      
+      setOrders(processedOrders)
+      
+      // Seçili masa varsa, o masanın siparişlerini güncelle
+      if (selectedTable) {
+        const tableOrders = processedOrders.filter(order => order.table_id === selectedTable.id)
+        if (tableOrders.length > 0) {
+          setSelectedOrder(tableOrders[0])
+        }
+      }
+      
+    } catch (err: any) {
+      console.error('Siparişler yüklenirken hata:', err)
+    }
+  }, [restaurant?.id, selectedTable, setOrders, setSelectedOrder])
+  
+  // Anlık sipariş güncelleme fonksiyonu - Realtime için - memoized
+  const handleRealtimeOrderUpdate = useCallback((payload: any) => {
+    console.log('Realtime sipariş güncellemesi alındı:', payload)
+    
+    // Yeni sipariş eklendi - servis edilmiş olarak
+    if ((payload.eventType === 'INSERT' && 
+         (payload.new.status === 'delivered' || payload.new.status === 'ready' || payload.new.status === 'served')) || 
+        (payload.eventType === 'UPDATE' && 
+         (payload.new.status === 'delivered' || payload.new.status === 'ready' || payload.new.status === 'served') && 
+         !(payload.old.status === 'delivered' || payload.old.status === 'ready' || payload.old.status === 'served'))) {
+      
+      // Yeni sipariş bilgilerini al
+      const newOrder = payload.new
+      
+      // Sipariş detaylarını almak için ek sorgu yap
+      supabase
+        .from('orders')
+        .select(`
+          *,
+          table:tables(*),
+          waiter:users(full_name),
+          items:order_items(
+            *,
+            product:products(*)
+          )
+        `)
+        .eq('id', newOrder.id)
+        .single()
+        .then(({ data: orderWithDetails, error }) => {
+          if (!error && orderWithDetails) {
+            console.log('Yeni servis edilmiş sipariş detayları:', orderWithDetails)
+            
+            // Sipariş öğelerinden toplam tutarı hesapla
+            if (orderWithDetails.items && orderWithDetails.items.length > 0) {
+              let calculatedTotal = 0
+              orderWithDetails.items.forEach((item: OrderItem) => {
+                calculatedTotal += item.price * item.quantity
+              })
+              
+              // Eğer hesaplanan tutar kayıtlı tutardan farklıysa, düzelt
+              if (calculatedTotal !== orderWithDetails.total_amount) {
+                console.log(`Sipariş ${orderWithDetails.id} tutarı düzeltildi: ${calculatedTotal} (önceki: ${orderWithDetails.total_amount})`)
+                orderWithDetails.total_amount = calculatedTotal
+              }
+            }
+            
+            // Mevcut siparişleri güncelle
+            setOrders(currentOrders => {
+              // Eğer sipariş zaten listede varsa güncelleme
+              const orderExists = currentOrders.some(order => order.id === orderWithDetails.id)
+              
+              if (orderExists) {
+                return currentOrders.map(order => 
+                  order.id === orderWithDetails.id ? orderWithDetails : order
+                )
+              } else {
+                // Yeni siparişi başa ekle
+                return [orderWithDetails, ...currentOrders]
+              }
+            })
+            
+            // Seçili masa varsa ve bu sipariş o masaya aitse, seçili siparişi güncelle
+            if (selectedTable && orderWithDetails.table_id === selectedTable.id) {
+              setSelectedOrder(orderWithDetails)
+            }
+          }
+        })
+    }
+    
+    // Sipariş güncellendi - servis edilmiş durumdan başka bir duruma
+    else if (payload.eventType === 'UPDATE' && 
+            (payload.old.status === 'delivered' || payload.old.status === 'ready' || payload.old.status === 'served') && 
+            !(payload.new.status === 'delivered' || payload.new.status === 'ready' || payload.new.status === 'served')) {
+      const updatedOrder = payload.new
+      
+      // Siparişi listeden çıkar
+      setOrders(currentOrders => currentOrders.filter(order => order.id !== updatedOrder.id))
+      
+      // Eğer bu sipariş seçili ise, seçimi temizle
+      if (selectedOrder && selectedOrder.id === updatedOrder.id) {
+        setSelectedOrder(null)
+      }
+    }
+    
+    // Sipariş silindi
+    else if (payload.eventType === 'DELETE') {
+      const deletedOrder = payload.old
+      if (deletedOrder) {
+        setOrders(currentOrders => currentOrders.filter(order => order.id !== deletedOrder.id))
+        
+        // Eğer bu sipariş seçili ise, seçimi temizle
+        if (selectedOrder && selectedOrder.id === deletedOrder.id) {
+          setSelectedOrder(null)
+        }
+      }
+    }
+  }, [supabase, orders, setOrders, selectedOrder, selectedTable, setSelectedOrder])
+  
+  // Bugünün toplam cirosu - doğru hesaplama ve debug için daha detaylı loglar - memoized
+  const getTodayTotal = useCallback(() => {
+    try {
+      // Bugünün başlangıcını doğru şekilde hesapla (UTC değil, yerel saat)
+      const today = new Date()
+      today.setHours(0, 0, 0, 0)
+      
+      // Debug için payments dizisinin içeriğini kontrol et
+      console.log('Tüm ödemeler:', payments.length, 'adet')
+      
+      // Günlük ciro hesaplaması - sadece bugünün ödemelerini dahil et
+      const todayPayments = payments.filter(payment => {
+        if (!payment.created_at) return false
+        
+        // Tarih karşılaştırması için doğru şekilde parse et
+        const paymentDate = new Date(payment.created_at)
+        
+        // Tarihleri karşılaştırmak için aynı formata çevir (yıl-ay-gün)
+        const paymentDateStr = paymentDate.toISOString().split('T')[0]
+        const todayStr = today.toISOString().split('T')[0]
+        
+        // Debug için tarih kontrolü
+        const isToday = paymentDateStr === todayStr
+        console.log(`Ödeme tarih kontrolü: ${payment.id} - ${payment.created_at} - Bugün mü: ${isToday}`)
+        
+        return isToday
+      })
+      
+      console.log('Bugünün ödemeleri (detaylı):', todayPayments)
+      
+      // Ödemelerin toplam tutarını hesapla - amount değerinin sayı olduğundan emin ol
+      let total = 0
+      todayPayments.forEach(payment => {
+        // Eğer amount değeri string ise sayıya çevir
+        const amount = typeof payment.amount === 'string' 
+          ? parseFloat(payment.amount) 
+          : (typeof payment.amount === 'number' ? payment.amount : 0)
+        
+        // Geçerli bir sayı ise toplama ekle
+        if (!isNaN(amount)) {
+          total += amount
+          console.log(`Ödeme eklendi: ID=${payment.id}, ${amount} TL, Toplam: ${total} TL`);
+        } else {
+          console.warn('Geçersiz ödeme tutarı:', payment)
+        }
+      })
+      
+      console.log('Hesaplanan bugünlük toplam:', total)
+      return total
+    } catch (err) {
+      console.error('Bugünlük ciro hesaplama hatası:', err)
+      return 0
+    }
+  }, [payments])
+  
+  // Nakit ve kart ödemelerinin toplamı - memoized
+  const getCashTotal = useCallback(() => {
+    try {
+      const cashPayments = payments.filter(payment => 
+        payment.payment_type === 'cash' || payment.method === 'cash' // payment_method yerine doğru alan adı: method
+      )
+      
+      console.log('Nakit ödemeler:', cashPayments)
+      
+      // Toplamı hesapla
+      let total = 0
+      cashPayments.forEach(payment => {
+        // Eğer amount değeri string ise sayıya çevir
+        const amount = typeof payment.amount === 'string' 
+          ? parseFloat(payment.amount) 
+          : (typeof payment.amount === 'number' ? payment.amount : 0)
+        
+        // Geçerli bir sayı ise toplama ekle
+        if (!isNaN(amount)) {
+          total += amount
+          console.log(`Nakit ödeme eklendi: ID=${payment.id}, ${amount} TL, Toplam: ${total} TL`);
+        } else {
+          console.warn('Geçersiz nakit ödeme tutarı:', payment)
+        }
+      })
+      
+      console.log('Hesaplanan nakit toplam:', total)
+      return total
+    } catch (err) {
+      console.error('Nakit toplam hesaplama hatası:', err)
+      return 0
+    }
+  }, [payments])
+  
+  const getCardTotal = useCallback(() => {
+    try {
+      const cardPayments = payments.filter(payment => 
+        payment.payment_type === 'card' || payment.method === 'card' // payment_method yerine doğru alan adı: method
+      )
+      
+      console.log('Kart ödemeler:', cardPayments)
+      
+      // Toplamı hesapla
+      let total = 0
+      cardPayments.forEach(payment => {
+        // Eğer amount değeri string ise sayıya çevir
+        const amount = typeof payment.amount === 'string' 
+          ? parseFloat(payment.amount) 
+          : (typeof payment.amount === 'number' ? payment.amount : 0)
+        
+        // Geçerli bir sayı ise toplama ekle
+        if (!isNaN(amount)) {
+          total += amount
+          console.log(`Kart ödeme eklendi: ID=${payment.id}, ${amount} TL, Toplam: ${total} TL`);
+        } else {
+          console.warn('Geçersiz kart ödeme tutarı:', payment)
+        }
+      })
+      
+      console.log('Hesaplanan kart toplam:', total)
+      return total
+    } catch (err) {
+      console.error('Kart toplam hesaplama hatası:', err)
+      return 0
+    }
+  }, [payments])
+  
+  // Ödemeleri yükle - performans optimizasyonu ile
+  const loadPayments = useCallback(async () => {
+    try {
+      console.log('Kasiyer paneli: Ödemeler yükleniyor...')
+      
+      // Sadece bugünün ödemelerini getir (performans için)
+      const today = new Date()
+      today.setHours(0, 0, 0, 0)
+      const todayStr = today.toISOString()
+      
+      const { data, error } = await supabase
+        .from('payments')
+        .select('*')
+        .eq('restaurant_id', restaurant?.id)
+        .gte('created_at', todayStr) // Sadece bugünün ödemeleri
+        .order('created_at', { ascending: false })
+      
+      if (error) throw error
+      
+      console.log('Kasiyer paneli: Ödemeler yüklendi:', data?.length || 0)
+      
+      // Ödemeleri state'e kaydet
+      setPayments(data || [])
+      
+      // Ciro bilgilerini güncellemek için yeniden hesapla - doğrudan hesapla, gecikme olmadan
+      const todayTotal = getTodayTotal()
+      console.log('Günlük ciro güncellendi:', todayTotal)
+      
+      // Nakit ve kart toplamlarını da güncelle
+      const cashTotal = getCashTotal()
+      const cardTotal = getCardTotal()
+      console.log('Nakit toplam:', cashTotal, 'Kart toplam:', cardTotal)
+      
+    } catch (err: any) {
+      console.error('Ödemeler yüklenirken hata:', err)
+    }
+  }, [restaurant?.id, getTodayTotal, getCashTotal, getCardTotal, setPayments])
+  
+  // Masa seç - memoized
+  const selectTable = useCallback(async (table: Table) => {
+    setSelectedTable(table)
+    setShowTableDrawer(true)
+    // Arka planın kaydırmasını engelle
+    document.body.style.overflow = 'hidden'
+    document.body.style.touchAction = 'none'
+    
+    try {
+      // Önce sunucudan masanın güncel toplam tutarını al (güvenilir hesaplama için)
+      const { data: serverTotal, error: totalError } = await supabase
+        .rpc('get_table_order_total', { p_table_id: table.id })
+      
+      if (totalError) {
+        console.error('Masa toplam tutarı hesaplanırken hata:', totalError)
+        // Hata durumunda istemci tarafında hesaplamaya devam et
+      }
+      
+      // Masaya ait TÜM siparişleri bul
+      const tableOrders = orders.filter(order => order.table_id === table.id)
+      
+      // Masanın toplam tutarını hesapla (tüm siparişler)
+      let totalTableAmount = 0
+      
+      // İstemci tarafında doğru hesaplama yap - her zaman bu hesaplamayı kullan
+      // Sunucudan gelen değeri sadece doğrulama için kullan
+      tableOrders.forEach(order => {
+        if (order.items && order.items.length > 0) {
+          order.items.forEach(item => {
+            // Fiyat ve miktar kontrolü - doğru tiplere çevir
+            const price = typeof item.price === 'number' ? item.price : parseFloat(item.price || '0')
+            const quantity = typeof item.quantity === 'number' ? item.quantity : parseFloat(item.quantity || '0')
+            
+            if (!isNaN(price) && !isNaN(quantity)) {
+              const itemTotal = price * quantity
+              totalTableAmount += itemTotal
+              console.log(`Ürün: ${item.product?.name}, Fiyat: ${price}, Miktar: ${quantity}, Toplam: ${itemTotal}`)
+            }
+          })
+        }
+      })
+      
+      console.log(`İstemci tarafında hesaplanan masa toplam tutarı: ${totalTableAmount}`)
+      
+      // Sunucudan gelen değeri log'la ama kullanma
+      if (serverTotal !== null && !isNaN(parseFloat(serverTotal))) {
+        const serverTotalNum = parseFloat(serverTotal)
+        console.log(`Sunucudan alınan masa toplam tutarı: ${serverTotalNum}`)
+        
+        // Eğer fark varsa uyarı ver
+        if (Math.abs(serverTotalNum - totalTableAmount) > 0.01) {
+          console.warn(`DİKKAT: Sunucu ve istemci hesaplamaları arasında fark var! Sunucu: ${serverTotalNum}, İstemci: ${totalTableAmount}`)
+        }
+      }
+      
+      if (tableOrders.length > 0) {
+        // Tüm siparişlerin öğelerini birleştir - tek bir sipariş altında topla
+        console.log(`Masa ${table.table_number} için bulunan toplam sipariş sayısı: ${tableOrders.length}`)
+        
+        // İlk siparişi temel al
+        const mainOrder = {...tableOrders[0]}
+        
+        // Tüm siparişlerin öğelerini birleştir
+        const allItems = tableOrders.flatMap(order => order.items || [])
+        
+        // Ana siparişe tüm öğeleri ekle
+        mainOrder.items = allItems
+        
+        // Siparişin total_amount değerini masanın toplam tutarı olarak ayarla
+        mainOrder.total_amount = totalTableAmount
+        setSelectedOrder(mainOrder)
+        
+        console.log(`Birleştirilmiş sipariş oluşturuldu, toplam ${allItems.length} ürün, ${totalTableAmount} TL`)
+        
+        // Nakit ödeme için varsayılan tutarı ayarla (masanın toplam tutarı)
+        setCashAmount(totalTableAmount)
+      } else {
+        setSelectedOrder(null)
+      }
+    } catch (err) {
+      console.error('Masa seçilirken beklenmeyen hata:', err)
+      
+      // Hata durumunda basit bir şekilde devam et
+      const tableOrders = orders.filter(order => order.table_id === table.id)
+      if (tableOrders.length > 0) {
+        setSelectedOrder(tableOrders[0])
+      } else {
+        setSelectedOrder(null)
+      }
+    }
+  }, [orders, setSelectedOrder, setSelectedTable, setShowTableDrawer, setCashAmount, supabase])
+  
+  // Drawer'ı kapat - memoized
+  const closeTableDrawer = useCallback(() => {
+    setShowTableDrawer(false)
+    // Arka planın kaydırmasını tekrar etkinleştir
+    document.body.style.overflow = 'auto'
+    document.body.style.touchAction = 'auto'
+  }, [])
+  
+  // Ödeme al
+  useEffect(() => {
+    // Ödeme modalı açıldığında veya kapandığında body'nin kaydırmasını düzenle
+    if (showPaymentModal) {
+      document.body.style.overflow = 'hidden'
+      document.body.style.touchAction = 'none'
+    } else {
+      document.body.style.overflow = 'auto'
+      document.body.style.touchAction = 'auto'
+    }
+    
+    // Component unmount olduğunda body'yi eski haline getir
+    return () => {
+      document.body.style.overflow = 'auto'
+      document.body.style.touchAction = 'auto'
+    }
+  }, [showPaymentModal])
+  
+  const processPayment = useCallback(async () => {
+    if (!selectedOrder) return
+    
+    try {
+      console.log('Ödeme işlemi başlatılıyor:', { selectedOrder, paymentMethod })
+      
+      // Gerçek tutarı hesapla - öğelerden toplam
+      let realAmount = 0
+      if (selectedOrder.items && selectedOrder.items.length > 0) {
+        selectedOrder.items.forEach(item => {
+          // Fiyat ve miktar kontrolü - doğru tiplere çevir
+          const price = typeof item.price === 'number' ? item.price : parseFloat(item.price || '0')
+          const quantity = typeof item.quantity === 'number' ? item.quantity : parseFloat(item.quantity || '0')
+          
+          if (!isNaN(price) && !isNaN(quantity)) {
+            const itemTotal = price * quantity
+            realAmount += itemTotal
+            console.log(`Ödeme - Ürün: ${item.product?.name}, Fiyat: ${price}, Miktar: ${quantity}, Toplam: ${itemTotal}`)
+          }
+        })
+      }
+      
+      // Hesaplanan tutarı kullan - kayıtlı tutara güvenme
+      console.log(`Ödeme işleminde gerçek tutar kullanılıyor: ${realAmount} (kayıtlı: ${selectedOrder.total_amount})`)
+      
+      // Tutar 0 ise uyarı ver
+      if (realAmount <= 0) {
+        console.error('UYARI: Hesaplanan tutar 0 veya negatif! Ödeme işlemi devam edemez.')
+        toast.error('Ödeme Hatası', {
+          description: 'Hesaplanan tutar geçersiz. Lütfen tekrar deneyin veya yöneticinize bildirin.',
+          duration: 5000,
+        })
+        return
+      }
+      
+      // Ödeme işlemi başarılı olsa da olmasa da masa durumunu güncelleyelim
+      // Bu şekilde en azından masa boşaltılabilir
+      try {
+      
+      console.log(`Ödeme işlemi başlatılıyor - Masa: ${selectedTable?.table_number}, Sipariş ID: ${selectedOrder.id}`)
+      
+      // Siparişle ilgili bilgiler
+      
+      // Önce mevcut ödeme kaydını kontrol et (409 hatası çakışmadan kaynaklanabilir)
+      const { data: existingPayments } = await supabase
+        .from('payments')
+        .select('*')
+        .eq('order_id', selectedOrder.id);
+        
+      // Eğer bu sipariş için zaten ödeme varsa, yeni ödeme ekleme
+      if (existingPayments && existingPayments.length > 0) {
+        console.log('Bu sipariş için zaten bir ödeme kaydı mevcut:', existingPayments);
+        // Mevcut kaydı kullan, hata döndürme
+      } else {
+        // Yeni ödeme kaydı oluştur - cashier_id hatasını önlemek için null gönder
+        const { error: paymentError } = await supabase
+          .from('payments')
+          .insert({
+            restaurant_id: restaurant?.id,
+            order_id: selectedOrder.id,
+            amount: realAmount, // Her zaman gerçek tutarı kullan
+            method: paymentMethod, // 'cash' veya 'card'
+            type: paymentMethod,   // payments tablosunda 'type' alanı da var
+            cashier_id: null,      // Foreign key hatası almamak için null kullan
+            received_amount: paymentMethod === 'cash' ? cashAmount : realAmount,
+            change_amount: paymentMethod === 'cash' ? (cashAmount - realAmount) : 0,
+            status: 'completed'    // Eksik olabilecek status alanı
+          });
+          
+        if (paymentError) {
+          console.error('Ödeme kaydı oluşturma hatası:', paymentError);
+          throw paymentError;
+        }
+      }
+      
+      // Bu kısım zaten yukarıda kontrol edildi, silindi
+      
+      console.log('Ödeme kaydı başarıyla oluşturuldu')
+      
+      // Sipariş durumunu güncelle
+      const { error: orderError } = await supabase
+        .from('orders')
+        .update({ status: 'paid' })
+        .eq('id', selectedOrder.id)
+      
+      if (orderError) {
+        console.error('Sipariş durumu güncelleme hatası:', orderError)
+        throw orderError
+      }
+      
+      console.log('Sipariş durumu başarıyla güncellendi')
+      
+                                                // Masa durumunu güncelle - boş duruma getir ve tüm siparişleri temizle
+      const { error: tableError } = await supabase
+        .from('tables')
+        .update({ 
+          status: 'empty',
+          current_order_id: null // undefined yerine null kullanıyoruz
+        })
+        .eq('id', selectedOrder.table_id)
+        
+      console.log(`Masa ${selectedTable?.table_number} boş duruma getirildi ve siparişleri temizlendi`)
+        
+      // Sipariş öğelerini de güncelle
+      if (selectedOrder.items && selectedOrder.items.length > 0) {
+        for (const item of selectedOrder.items) {
+          try {
+            await supabase
+              .from('order_items')
+              .update({ status: 'paid' })
+              .eq('id', item.id);
+          } catch (itemErr) {
+            console.error(`Sipariş öğesi durumu güncellenirken hata: ${item.id}`, itemErr);
+          }
+        }
+      }
+      
+      if (tableError) {
+        console.error('Masa durumu güncelleme hatası:', tableError)
+        throw tableError
+      }
+      
+      console.log('Masa durumu başarıyla güncellendi')
+      
+      // Yerel durumu ve günlük satışları güncelle - setTimeout ile UI bloklanmasını engelle
+      setTimeout(() => loadTables(), 100)
+      setTimeout(() => loadOrders(), 300)
+      setTimeout(() => loadPayments(), 500)
+      
+      // Seçili masayı ve siparişi temizle - önemli!
+      setSelectedOrder(null)
+      setSelectedTable(null)
+      
+      // Masa çekmecesini kapat
+      setShowTableDrawer(false)
+      
+      // Ödeme modalını kapat
+      setShowPaymentModal(false)
+      
+      // Gerçek zamanlı güncelleme için realtime kanalına olay gönder
+      try {
+        await supabase.channel('payment-updates').send({
+          type: 'broadcast',
+          event: 'payment-completed',
+          payload: { 
+            orderId: selectedOrder.id,
+            tableId: selectedOrder.table_id,
+            amount: selectedOrder.total_amount,
+            method: paymentMethod,
+            timestamp: new Date().toISOString()
+          }
+        })
+        console.log('Ödeme güncellemesi yayınlandı')
+      } catch (broadcastErr) {
+        console.error('Realtime güncelleme hatası:', broadcastErr)
+      }
+      
+      // Ödeme modalını ve drawer'ı kapat
+      setShowPaymentModal(false)
+      setShowTableDrawer(false)
+      setSelectedTable(null)
+      setSelectedOrder(null)
+      
+      // Modern toast bildirimi göster
+      toast.success('Ödeme Başarıyla Alındı', {
+        description: 'Ödeme işlemi tamamlandı ve masa boşaltıldı.',
+        duration: 5000,
+      })
+      
+      // Ödeme alındı sesli bildirimi çal
+      playNotificationSound('payment_received')
+      
+    } catch (paymentErr) {
+      // Ödeme hatası olsa bile masa boşaltmayı dene
+      try {
+        console.log('Ödeme hatası oldu ama masa boşaltılıyor...')
+        
+                                  // Masa durumunu güncelle
+        const { error: tableError } = await supabase
+          .from('tables')
+          .update({ 
+            status: 'empty',
+            current_order_id: null
+          })
+          .eq('id', selectedOrder.table_id)
+          
+        // Sipariş öğelerini de güncelle
+        if (selectedOrder.items && selectedOrder.items.length > 0) {
+          for (const item of selectedOrder.items) {
+            try {
+              await supabase
+                .from('order_items')
+                .update({ status: 'paid' })
+                .eq('id', item.id);
+            } catch (itemErr) {
+              console.error(`Sipariş öğesi durumu güncellenirken hata: ${item.id}`, itemErr);
+            }
+          }
+        }
+        
+        if (tableError) {
+          console.error('Masa durumu güncelleme hatası:', tableError)
+        } else {
+          console.log('Masa durumu başarıyla güncellendi')
+          
+          // Yerel durumu güncelle - setTimeout ile UI bloklanmasını engelle
+          setTimeout(() => loadTables(), 100)
+          
+          // Ödeme modalını kapat
+          setShowPaymentModal(false)
+          setSelectedTable(null)
+          setSelectedOrder(null)
+          
+          // Modern toast bildirimi göster
+          toast.warning('Ödeme Kaydı Tamamlanamadı', {
+            description: 'Ödeme kaydı oluşturulamadı ancak masa başarıyla boşaltıldı.',
+            duration: 5000,
+          })
+        }
+      } catch (tableErr) {
+        console.error('Masa boşaltma hatası:', tableErr)
+      }
+      
+      console.error('Ödeme alınırken hata:', paymentErr)
+    }
+  } catch (err: any) {
+    console.error('Ödeme işleminde beklenmeyen hata:', err)
+  }
+  }, [selectedOrder, selectedTable, restaurant?.id, paymentMethod, cashAmount, supabase, loadTables, loadOrders, loadPayments, toast, setSelectedOrder, setSelectedTable, setShowTableDrawer, setShowPaymentModal])
+  
+  // Fiş yazdır - memoized
+  const printReceipt = useCallback(() => {
+    if (!selectedOrder) return
+    
+    console.log('Fiş yazdırılıyor:', selectedOrder.id)
+    
+    try {
+      // Restoran bilgilerini al
+      const restaurantInfo = {
+        name: restaurant?.name || 'ADİSTOW Restoran',
+        address: restaurant?.address || '',
+        phone: restaurant?.phone || ''
+      }
+      
+      // Sipariş bilgilerini düzenle
+      const orderForPrinting = {
+        ...selectedOrder,
+        // Tip uyumsuzluğunu önlemek için OrderType'a dönüştür
+      } as OrderType
+      
+      // Termal fiş yazdır
+      printThermalReceipt(orderForPrinting, restaurantInfo, {
+        showLogo: true,
+        width: 32, // Termal kağıt için daha küçük genişlik
+        fontSize: 12 // Daha küçük font boyutu
+      })
+      
+      // Başarılı bildirim göster
+      toast.success('Fiş yazdırma işlemi başlatıldı', {
+        description: 'Fiş termal yazıcıya gönderildi.',
+        duration: 3000,
+      })
+    } catch (error) {
+      console.error('Fiş yazdırma hatası:', error)
+      toast.error('Fiş yazdırılamadı', {
+        description: 'Yazıcı bağlantısını kontrol edin.',
+        duration: 3000,
+      })
+    }
+  }, [selectedOrder, restaurant, toast])
+  
+  // Masa durumuna göre renk - memoize edilmiş
+  const getTableStatusColor = React.useCallback((status: string) => {
+    switch (status) {
+      case 'empty': return 'from-slate-500/80 to-slate-700/80'
+      case 'active': return 'from-blue-500/80 to-blue-700/80'
+      case 'ready': return 'from-green-500/80 to-green-700/80'
+      case 'delivered': return 'from-orange-500/80 to-orange-700/80'
+      case 'served': return 'from-purple-500/80 to-purple-700/80'
+      default: return 'from-slate-500/80 to-slate-700/80'
+    }
+  }, [])
+  
+  // Masa durumu adı - memoize edilmiş
+  const getTableStatusName = React.useCallback((status: string) => {
+    switch (status) {
+      case 'empty': return 'Boş'
+      case 'active': return 'Aktif'
+      case 'ready': return 'Hazır'
+      case 'delivered': return 'Teslim Alındı'
+      case 'served': return 'Servis Edildi'
+      default: return status
+    }
+  }, [])
+  
+  // Para üstü hesapla - memoized
+  const calculateChange = useCallback(() => {
+    if (!selectedOrder || !selectedTable) return 0
+    
+    // Masaya ait TÜM siparişleri bul
+    const tableOrders = orders.filter(order => order.table_id === selectedTable.id)
+    
+    // Masanın toplam tutarını hesapla (tüm siparişler)
+    let totalTableAmount = 0
+    
+    tableOrders.forEach(order => {
+      if (order.items && order.items.length > 0) {
+        order.items.forEach(item => {
+          // Fiyat ve miktar kontrolü
+          const price = typeof item.price === 'number' ? item.price : parseFloat(item.price || '0')
+          const quantity = typeof item.quantity === 'number' ? item.quantity : parseFloat(item.quantity || '0')
+          
+          if (!isNaN(price) && !isNaN(quantity)) {
+            totalTableAmount += price * quantity
+          }
+        })
+      }
+    })
+    
+    console.log(`Para üstü hesaplanırken toplam tutar: ${totalTableAmount}`)
+    
+    // Her zaman hesaplanan toplam tutarı kullan
+    return cashAmount - totalTableAmount
+  }, [selectedOrder, selectedTable, orders, cashAmount])
+  
+  // Alt menü öğeleri
+  const menuItems = [
+    { id: 'tables', icon: CreditCard, label: 'Ödemeler' },
+    { id: 'payments', icon: Receipt, label: 'Geçmiş' },
+    { id: 'settings', icon: Settings, label: 'Ayarlar' },
+    { id: 'profile', icon: User, label: 'Profil' }
+  ]
+  
+  // Bugünün toplam cirosu - doğru hesaplama ve debug için daha detaylı loglar - memoized
+  const getTodayTotal = useCallback(() => {
+    try {
+      // Bugünün başlangıcını doğru şekilde hesapla (UTC değil, yerel saat)
+      const today = new Date()
+      today.setHours(0, 0, 0, 0)
+      
+      // Debug için payments dizisinin içeriğini kontrol et
+      console.log('Tüm ödemeler:', payments.length, 'adet')
+      
+      // Günlük ciro hesaplaması - sadece bugünün ödemelerini dahil et
+      const todayPayments = payments.filter(payment => {
+        if (!payment.created_at) return false
+        
+        // Tarih karşılaştırması için doğru şekilde parse et
+        const paymentDate = new Date(payment.created_at)
+        
+        // Tarihleri karşılaştırmak için aynı formata çevir (yıl-ay-gün)
+        const paymentDateStr = paymentDate.toISOString().split('T')[0]
+        const todayStr = today.toISOString().split('T')[0]
+        
+        // Debug için tarih kontrolü
+        const isToday = paymentDateStr === todayStr
+        console.log(`Ödeme tarih kontrolü: ${payment.id} - ${payment.created_at} - Bugün mü: ${isToday}`)
+        
+        return isToday
+      })
+      
+      console.log('Bugünün ödemeleri (detaylı):', todayPayments)
+      
+      // Ödemelerin toplam tutarını hesapla - amount değerinin sayı olduğundan emin ol
+      let total = 0
+      todayPayments.forEach(payment => {
+        // Eğer amount değeri string ise sayıya çevir
+        const amount = typeof payment.amount === 'string' 
+          ? parseFloat(payment.amount) 
+          : (typeof payment.amount === 'number' ? payment.amount : 0)
+        
+        // Geçerli bir sayı ise toplama ekle
+        if (!isNaN(amount)) {
+          total += amount
+          console.log(`Ödeme eklendi: ID=${payment.id}, ${amount} TL, Toplam: ${total} TL`);
+        } else {
+          console.warn('Geçersiz ödeme tutarı:', payment)
+        }
+      })
+      
+      console.log('Hesaplanan bugünlük toplam:', total)
+      return total
+    } catch (err) {
+      console.error('Bugünlük ciro hesaplama hatası:', err)
+      return 0
+    }
+  }, [payments])
+  
+  // Nakit ve kart ödemelerinin toplamı - memoized
+  const getCashTotal = useCallback(() => {
+    try {
+      const cashPayments = payments.filter(payment => 
+        payment.payment_type === 'cash' || payment.method === 'cash' // payment_method yerine doğru alan adı: method
+      )
+      
+      console.log('Nakit ödemeler:', cashPayments)
+      
+      // Toplamı hesapla
+      let total = 0
+      cashPayments.forEach(payment => {
+        // Eğer amount değeri string ise sayıya çevir
+        const amount = typeof payment.amount === 'string' 
+          ? parseFloat(payment.amount) 
+          : (typeof payment.amount === 'number' ? payment.amount : 0)
+        
+        // Geçerli bir sayı ise toplama ekle
+        if (!isNaN(amount)) {
+          total += amount
+          console.log(`Nakit ödeme eklendi: ID=${payment.id}, ${amount} TL, Toplam: ${total} TL`);
+        } else {
+          console.warn('Geçersiz nakit ödeme tutarı:', payment)
+        }
+      })
+      
+      console.log('Hesaplanan nakit toplam:', total)
+      return total
+    } catch (err) {
+      console.error('Nakit toplam hesaplama hatası:', err)
+      return 0
+    }
+  }, [payments])
+  
+  const getCardTotal = useCallback(() => {
+    try {
+      const cardPayments = payments.filter(payment => 
+        payment.payment_type === 'card' || payment.method === 'card' // payment_method yerine doğru alan adı: method
+      )
+      
+      console.log('Kart ödemeler:', cardPayments)
+      
+      // Toplamı hesapla
+      let total = 0
+      cardPayments.forEach(payment => {
+        // Eğer amount değeri string ise sayıya çevir
+        const amount = typeof payment.amount === 'string' 
+          ? parseFloat(payment.amount) 
+          : (typeof payment.amount === 'number' ? payment.amount : 0)
+        
+        // Geçerli bir sayı ise toplama ekle
+        if (!isNaN(amount)) {
+          total += amount
+          console.log(`Kart ödeme eklendi: ID=${payment.id}, ${amount} TL, Toplam: ${total} TL`);
+        } else {
+          console.warn('Geçersiz kart ödeme tutarı:', payment)
+        }
+      })
+      
+      console.log('Hesaplanan kart toplam:', total)
+      return total
+    } catch (err) {
+      console.error('Kart toplam hesaplama hatası:', err)
+      return 0
+    }
+  }, [payments])
+  
+  // Filtrelenmiş masaları hesapla - memoized
+  // Periyodik veri yenileme - her 30 saniyede bir
+  useEffect(() => {
+    if (!restaurant?.id) return
+    
+    const refreshInterval = setInterval(() => {
+      console.log('Periyodik veri yenileme çalışıyor...')
+      loadTables()
+    }, 30000) // 30 saniyede bir
+    
+    return () => clearInterval(refreshInterval)
+  }, [restaurant?.id, loadTables])
+  
+  const filteredTables = useMemo(() => {
+    return tables
+      .filter(table => {
+        // Sadece servis edilmiş masaları göster
+        const isServed = table.status === 'served'
+        
+        // Arama filtresi
+        const matchesSearch = !searchTerm || 
+          table.name.toLowerCase().includes(searchTerm.toLowerCase()) || 
+          table.table_number.toString().includes(searchTerm)
+          
+        return isServed && matchesSearch
+      })
+  }, [tables, searchTerm])
+  
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 text-white">
+      {/* Geri Butonu */}
+      <div className="fixed top-4 left-4 z-50">
+        <Button 
+          variant="ghost" 
+          size="sm"
+          icon={<ArrowLeft size={18} />}
+          onClick={() => navigate('/dashboard')}
+          className="flex items-center gap-1 bg-slate-800/70"
+        >
+          <span>Geri</span>
+        </Button>
+      </div>
+      {/* Ödemeler Ekranı */}
+      {activeTab === 'tables' && (
+        <PageLayout 
+          title="Kasiyer Paneli" 
+          subtitle="Ödemeler"
+          className="w-full"
+          // Geri butonu artık sayfanın üst kısmında sabit olarak bulunuyor
+          rightContent={
+            <div className="flex items-center">
+              <Button 
+                variant="ghost" 
+                size="sm" 
+                icon={<Bell />}
+                onClick={() => console.log('Bildirimler')}
+              >
+                <span className="absolute -top-1 -right-1 bg-red-500 text-white text-xs rounded-full h-5 w-5 flex items-center justify-center">
+                  {notifications.length}
+                </span>
+                <span className="sr-only">Bildirimler</span>
+              </Button>
+            </div>
+          }
+        >
+          <AnimatedSection className="space-y-6">
+            {/* İstatistikler */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <StatCard 
+                label="Bugünkü Ciro" 
+                value={`₺${getTodayTotal().toLocaleString('tr-TR', {minimumFractionDigits: 2, maximumFractionDigits: 2})}`} 
+                icon={<CreditCard size={20} className="text-white" />} 
+                iconColor="bg-gradient-to-br from-green-500 to-green-700"
+                subtext={`${payments.length} İşlem`}
+                id="today-total"
+              />
+              
+              <StatCard 
+                label="Nakit Ödemeler" 
+                value={`₺${getCashTotal().toLocaleString('tr-TR', {minimumFractionDigits: 2, maximumFractionDigits: 2})}`} 
+                icon={<Banknote size={20} className="text-white" />} 
+                iconColor="bg-gradient-to-br from-amber-500 to-amber-700"
+                id="cash-total"
+              />
+              
+              <StatCard 
+                label="Kart Ödemeler" 
+                value={`₺${getCardTotal().toLocaleString('tr-TR', {minimumFractionDigits: 2, maximumFractionDigits: 2})}`} 
+                icon={<CreditCard size={20} className="text-white" />} 
+                iconColor="bg-gradient-to-br from-blue-500 to-blue-700"
+                id="card-total"
+              />
+            </div>
+            
+            {/* Arama */}
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-slate-400" size={18} />
+              <input
+                type="text"
+                placeholder="Masa ara..."
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                className="w-full pl-10 pr-4 py-2 bg-slate-800/50 border border-white/10 rounded-xl text-white placeholder-slate-400 focus:outline-none focus:border-blue-500/50"
+              />
+            </div>
+            
+            {/* Servis Edilmiş Masalar */}
+            <div className="bg-slate-800/50 backdrop-blur-sm border border-white/10 rounded-xl overflow-hidden">
+              <div className="p-4 border-b border-white/10 flex justify-between items-center">
+                <h2 className="font-semibold text-lg flex items-center">
+                  <CreditCard className="mr-2 text-orange-400" size={18} />
+                  Ödeme Bekleyen Masalar
+                </h2>
+              </div>
+              
+              <div className="divide-y divide-white/5">
+                {isLoading ? (
+                  <div className="p-8 text-center text-slate-400">Yükleniyor...</div>
+                ) : tables.length === 0 ? (
+                  <div className="p-8 text-center text-slate-400">
+                    Ödeme bekleyen masa bulunmuyor
+                  </div>
+                ) : (
+                  filteredTables.map((table) => {
+                      // Masaya ait siparişleri bul
+                      const tableOrders = orders.filter(order => order.table_id === table.id)
+                      
+                      // Toplam tutarı hesapla - sayı olduğundan emin ol
+                      let totalAmount = 0
+                      
+                      // Her siparişin içindeki ürünlerin fiyatlarını toplayarak gerçek tutarı hesapla
+                      tableOrders.forEach(order => {
+                        // Sipariş öğelerinden toplam hesapla
+                        let orderTotal = 0
+                        if (order.items && order.items.length > 0) {
+                          order.items.forEach(item => {
+                            // Fiyat ve miktar kontrolü
+                            const price = typeof item.price === 'number' ? item.price : parseFloat(item.price || '0')
+                            const quantity = typeof item.quantity === 'number' ? item.quantity : parseFloat(item.quantity || '0')
+                            
+                            if (!isNaN(price) && !isNaN(quantity)) {
+                              const itemTotal = price * quantity
+                              orderTotal += itemTotal
+                            }
+                          })
+                          
+                          // Hesaplanan tutarı her zaman kullan, kayıtlı tutara güvenme
+                          // Gerçek sipariş nesnesini güncelle
+                          order.total_amount = orderTotal
+                        } else {
+                          // Eğer items yoksa total_amount'u kullan, ama sayı olduğundan emin ol
+                          orderTotal = typeof order.total_amount === 'string' 
+                            ? parseFloat(order.total_amount) 
+                            : (typeof order.total_amount === 'number' ? order.total_amount : 0)
+                        }
+                        
+                        // Eğer hesaplanan tutar 0 ise ve sipariş öğeleri varsa, bu bir hatadır
+                        // Bu durumda veritabanındaki değeri kullanmayı dene
+                        if (orderTotal === 0 && order.items && order.items.length > 0) {
+                          // Veritabanından gelen değeri kullan
+                          const dbTotal = typeof order.total_amount === 'number' ? 
+                            order.total_amount : 
+                            (typeof order.total_amount === 'string' ? parseFloat(order.total_amount) : 0);
+                          
+                          // Eğer veritabanındaki değer de 0 değilse, onu kullan
+                          if (dbTotal > 0) {
+                            orderTotal = dbTotal;
+                          } else {
+                            // Son çare: Ürün fiyatlarını manuel olarak topla
+                            order.items.forEach(item => {
+                              if (item.product) {
+                                const productPrice = typeof item.product.price === 'number' ? 
+                                  item.product.price : parseFloat(item.product.price || '0');
+                                const itemQty = typeof item.quantity === 'number' ? 
+                                  item.quantity : parseFloat(item.quantity || '0');
+                                  
+                                if (!isNaN(productPrice) && !isNaN(itemQty)) {
+                                  orderTotal += productPrice * itemQty;
+                                }
+                              }
+                            });
+                          }
+                          
+                          // Düzeltilmiş değeri kaydet
+                          order.total_amount = orderTotal;
+                        }
+                        
+                        if (!isNaN(orderTotal)) {
+                          totalAmount += orderTotal
+                        }
+                      })
+                      
+                      return (
+                        <div 
+                          key={table.id} 
+                          className={`p-4 hover:bg-white/5 cursor-pointer ${
+                            selectedTable?.id === table.id ? 'bg-white/10' : ''
+                          }`}
+                          onClick={() => selectTable(table)}
+                        >
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div className="flex items-center">
+                              <div className={`h-10 w-10 rounded-full bg-gradient-to-br ${getTableStatusColor(table.status)} flex items-center justify-center mr-3 text-white font-bold`}>
+                                {table.table_number}
+                              </div>
+                              <div>
+                                <p className="font-medium">{table.name}</p>
+                                <div className="flex items-center gap-2 text-xs text-slate-400">
+                                  <StatusBadge 
+                                    status="warning" 
+                                    text={getTableStatusName(table.status)} 
+                                  />
+                                  <span>•</span>
+                                  <span>{tableOrders.length} Sipariş</span>
+                                </div>
+                              </div>
+                            </div>
+                            
+                            <div className="flex items-center space-x-4">
+                              <div className="text-right">
+                                <p className="text-xs text-slate-400">Toplam</p>
+                                <p className="font-semibold text-lg">₺{totalAmount.toLocaleString()}</p>
+                              </div>
+                              
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                icon={<ArrowRight size={16} />}
+                              >
+                                <span className="sr-only">Detay</span>
+                              </Button>
+                            </div>
+                          </div>
+                        </div>
+                      )
+                    })
+                )}
+              </div>
+            </div>
+            
+            {/* Sağdan Açılan Masa Detay Drawer */}
+            {showTableDrawer && selectedTable && selectedOrder && (
+              <div className="fixed inset-0 z-50 flex justify-end" style={{touchAction: "none"}}>
+                {/* Arka plan overlay - tıklandığında drawer'ı kapatır */}
+                <div 
+                  className="absolute inset-0 bg-black/50 backdrop-blur-sm" 
+                  onClick={closeTableDrawer}
+                />
+                
+                {/* Sağdan açılan drawer */}
+                <motion.div 
+                  className="relative w-full max-w-md bg-gradient-to-br from-slate-900 to-slate-950 h-full overflow-y-auto shadow-xl border-l border-white/10"
+                  style={{touchAction: "auto"}}
+                  initial={{ x: '100%' }}
+                  animate={{ x: 0 }}
+                  exit={{ x: '100%' }}
+                  transition={{ type: 'spring', stiffness: 300, damping: 30 }}
+                >
+                  {/* Drawer header */}
+                  <div className="sticky top-0 z-10 bg-gradient-to-r from-slate-800 to-slate-900 border-b border-white/10 p-4">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center">
+                        <div className={`h-12 w-12 rounded-full bg-gradient-to-br ${getTableStatusColor(selectedTable.status)} flex items-center justify-center mr-3 text-white font-bold text-xl`}>
+                          {selectedTable.table_number}
+                        </div>
+                        <div>
+                          <p className="font-semibold text-lg text-white">{selectedTable.name}</p>
+                          <div className="flex items-center gap-2 text-sm text-slate-300">
+                            <span>{selectedOrder.waiter?.full_name || 'Garson'}</span>
+                            <span>•</span>
+                            <Clock size={14} className="mr-1" />
+                            <span>{new Date(selectedOrder.created_at).toLocaleTimeString('tr-TR')}</span>
+                          </div>
+                        </div>
+                      </div>
+                      
+                      <div className="flex items-center gap-2">
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          icon={<Printer size={16} />}
+                          onClick={printReceipt}
+                        >
+                          Fiş
+                        </Button>
+                        
+                        <button 
+                          onClick={closeTableDrawer}
+                          className="p-2 rounded-full hover:bg-white/10 text-white"
+                        >
+                          <X size={24} />
+                        </button>
+                      </div>
+                    </div>
+                    
+                    {/* Toplam tutar ve ödeme butonları */}
+                    <div className="mt-4 p-3 bg-slate-800/50 rounded-xl border border-white/10">
+                      <div className="flex justify-between items-center mb-3">
+                        <p className="text-lg font-semibold text-white">Toplam Tutar</p>
+                        <p className="text-2xl font-bold bg-gradient-to-r from-amber-400 to-yellow-300 bg-clip-text text-transparent">
+                          {(() => {
+                            // Masaya ait TÜM siparişleri bul
+                            const tableOrders = orders.filter(order => selectedTable && order.table_id === selectedTable.id);
+                            
+                            // Masanın toplam tutarını hesapla (tüm siparişler)
+                            let totalTableAmount = 0;
+                            
+                            tableOrders.forEach(order => {
+                              if (order.items && order.items.length > 0) {
+                                order.items.forEach(item => {
+                                  // Fiyat ve miktar kontrolü
+                                  const price = typeof item.price === 'number' ? item.price : parseFloat(item.price || '0');
+                                  const quantity = typeof item.quantity === 'number' ? item.quantity : parseFloat(item.quantity || '0');
+                                  
+                                  if (!isNaN(price) && !isNaN(quantity)) {
+                                    totalTableAmount += price * quantity;
+                                  }
+                                });
+                              }
+                            });
+                            
+                            // Masanın toplam tutarını döndür
+                            return `₺${totalTableAmount.toLocaleString()}`;
+                          })()}
+                        </p>
+                      </div>
+                      
+                      <div className="grid grid-cols-2 gap-3">
+                        <Button
+                          variant="secondary"
+                          onClick={() => {
+                            setPaymentMethod('cash')
+                            setShowPaymentModal(true)
+                          }}
+                          icon={<Banknote size={18} />}
+                          className="py-2"
+                        >
+                          Nakit Ödeme
+                        </Button>
+                        
+                        <Button
+                          variant="primary"
+                          onClick={() => {
+                            setPaymentMethod('card')
+                            setShowPaymentModal(true)
+                          }}
+                          icon={<CreditCard size={18} />}
+                          className="py-2"
+                        >
+                          Kart Ödeme
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                  
+                  {/* Drawer content */}
+                  <div className="p-4 pb-6">
+                    <div className="mb-6">
+                      <h3 className="text-lg font-semibold text-white">Sipariş Detayı</h3>
+                    </div>
+                    
+                    <div className="space-y-4 mb-6">
+                      {selectedOrder.items.map((item) => (
+                        <div key={item.id} className="bg-slate-800/50 rounded-xl p-4 border border-white/5">
+                          <div className="flex justify-between">
+                            <div className="flex items-start">
+                              <div className="bg-indigo-600/40 text-white font-medium rounded-lg w-8 h-8 flex items-center justify-center mr-3">
+                                {item.quantity}
+                              </div>
+                              <div>
+                                <p className="font-medium text-white">{item.product?.name}</p>
+                                {item.options && (
+                                  <div className="flex flex-wrap gap-1 mt-2">
+                                    {(() => {
+                                      // options string veya array olabilir, kontrol et ve dönüştür
+                                      let optionsArray = [];
+                                      
+                                      try {
+                                        if (typeof item.options === 'string') {
+                                          // JSON string ise parse et
+                                          const parsed = JSON.parse(item.options);
+                                          optionsArray = Array.isArray(parsed) ? parsed : parsed ? [parsed] : [];
+                                        } else if (Array.isArray(item.options)) {
+                                          // Zaten array ise doğrudan kullan
+                                          optionsArray = item.options;
+                                        } else if (typeof item.options === 'object' && item.options !== null) {
+                                          // Obje ise option_name ve option_value alanlarını kullan
+                                          // TypeScript hatasını önlemek için tip dönüşümü yapalım
+                                          const typedOptions = item.options as {
+                                            option_name?: string;
+                                            option_value?: string;
+                                            price_addition?: number;
+                                          };
+                                          
+                                          if ('option_name' in item.options && 'option_value' in item.options) {
+                                            return (
+                                              <span 
+                                                className="inline-block px-2 py-1 bg-indigo-600/30 text-indigo-300 text-xs rounded-md"
+                                              >
+                                                {`${typedOptions.option_name}: ${typedOptions.option_value}`}
+                                                {typedOptions.price_addition && typedOptions.price_addition > 0 ? 
+                                                  ` (+${typedOptions.price_addition} TL)` : ''}
+                                              </span>
+                                            );
+                                          }
+                                          return null;
+                                        }
+                                      } catch (error) {
+                                        console.error('Options parse hatası:', error);
+                                        return null;
+                                      }
+                                      
+                                      return optionsArray.length > 0 ? (
+                                        optionsArray.map((option, index) => {
+                                          // Eğer option bir obje ise
+                                          if (typeof option === 'object' && option !== null) {
+                                            // TypeScript hatasını önlemek için tip dönüşümü yapalım
+                                            const typedOption = option as {
+                                              option_name?: string;
+                                              option_value?: string;
+                                              price_addition?: number;
+                                            };
+                                            
+                                            if ('option_name' in option && 'option_value' in option) {
+                                              return (
+                                                <span 
+                                                  key={index} 
+                                                  className="inline-block px-2 py-1 bg-indigo-600/30 text-indigo-300 text-xs rounded-md"
+                                                >
+                                                  {`${typedOption.option_name}: ${typedOption.option_value}`}
+                                                  {typedOption.price_addition && typedOption.price_addition > 0 ? 
+                                                    ` (+${typedOption.price_addition} TL)` : ''}
+                                                </span>
+                                              );
+                                            }
+                                            return null;
+                                          }
+                                          
+                                          // String ise doğrudan göster
+                                          return (
+                                            <span 
+                                              key={index} 
+                                              className="inline-block px-2 py-1 bg-indigo-600/30 text-indigo-300 text-xs rounded-md"
+                                            >
+                                              {option}
+                                            </span>
+                                          );
+                                        })
+                                      ) : null;
+                                    })()}
+                                  </div>
+                                )}
+                                {item.notes && (
+                                  <p className="text-xs text-amber-400 mt-2">
+                                    Not: {item.notes}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                            <div className="text-right">
+                              <div className="bg-gradient-to-r from-indigo-600/30 to-purple-600/30 px-3 py-1 rounded-lg">
+                                <span className="text-white font-medium">
+                                  ₺{(item.price * item.quantity).toFixed(2)}
+                                </span>
+                              </div>
+                              <p className="text-xs text-slate-400 mt-1">₺{item.price.toFixed(2)} x {item.quantity}</p>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                  
+                </motion.div>
+              </div>
+            )}
+            
+            {/* Ödeme Modalı */}
+            {showPaymentModal && selectedOrder && (
+              <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4" style={{touchAction: "none"}}>
+                <div className="w-full max-w-md max-h-[90vh] overflow-y-auto" style={{touchAction: "auto"}}>
+                  <Card className="w-full">
+                  <CardHeader>
+                    <h2 className="text-xl font-semibold">
+                      {paymentMethod === 'cash' ? 'Nakit Ödeme' : 'Kart Ödeme'}
+                    </h2>
+                  </CardHeader>
+                  
+                  <CardContent className="space-y-4">
+                    <div>
+                      <p className="text-sm text-slate-400">Toplam Tutar</p>
+                      <p className="text-2xl font-semibold">
+                        {(() => {
+                          // Masaya ait TÜM siparişleri bul
+                          const tableOrders = orders.filter(order => selectedTable && order.table_id === selectedTable.id);
+                          
+                          // Masanın toplam tutarını hesapla (tüm siparişler)
+                          let totalTableAmount = 0;
+                          
+                          tableOrders.forEach(order => {
+                            if (order.items && order.items.length > 0) {
+                              order.items.forEach(item => {
+                                // Fiyat ve miktar kontrolü
+                                const price = typeof item.price === 'number' ? item.price : parseFloat(item.price || '0');
+                                const quantity = typeof item.quantity === 'number' ? item.quantity : parseFloat(item.quantity || '0');
+                                
+                                if (!isNaN(price) && !isNaN(quantity)) {
+                                  totalTableAmount += price * quantity;
+                                }
+                              });
+                            }
+                          });
+                          
+                          console.log(`Ödeme modalında toplam tutar hesaplandı (tüm siparişler): ${totalTableAmount}`);
+                          
+                          // Masanın toplam tutarını döndür
+                          return `₺${totalTableAmount.toLocaleString()}`;
+                        })()}
+                      </p>
+                    </div>
+                    
+                    {paymentMethod === 'cash' && (
+                      <>
+                        <div>
+                          <div className="flex flex-wrap gap-2 mb-3">
+                            {[100, 200, 300, 500, 1000].map((amount) => (
+                              <button
+                                key={amount}
+                                onClick={() => setCashAmount(amount)}
+                                className="px-3 py-2 bg-gradient-to-r from-indigo-600/40 to-purple-600/40 rounded-lg border border-indigo-500/30 text-white hover:bg-indigo-600/50 transition-colors"
+                              >
+                                ₺{amount}
+                              </button>
+                            ))}
+                          </div>
+                          <label className="text-sm text-slate-400 block mb-1">
+                            Alınan Tutar
+                          </label>
+                          <input
+                            type="number"
+                            value={cashAmount}
+                            onChange={(e) => setCashAmount(Number(e.target.value))}
+                            className="w-full pl-4 pr-4 py-2 bg-slate-800/50 border border-white/10 rounded-xl text-white placeholder-slate-400 focus:outline-none focus:border-blue-500/50"
+                          />
+                        </div>
+                        
+                        <div>
+                          <p className="text-sm text-slate-400">Para Üstü</p>
+                          <p className={`text-xl font-semibold ${calculateChange() >= 0 ? 'text-green-400' : 'text-red-400'}`}>
+                            ₺{calculateChange().toLocaleString()}
+                          </p>
+                        </div>
+                      </>
+                    )}
+                  </CardContent>
+                  
+                  <CardFooter className="flex justify-end gap-2">
+                    <Button
+                      variant="secondary"
+                      onClick={() => setShowPaymentModal(false)}
+                    >
+                      İptal
+                    </Button>
+                    
+                    <Button
+                      variant="success"
+                      onClick={processPayment}
+                      disabled={paymentMethod === 'cash' && calculateChange() < 0}
+                      icon={<CheckCircle size={18} />}
+                    >
+                      Ödemeyi Tamamla
+                    </Button>
+                  </CardFooter>
+                  </Card>
+                </div>
+              </div>
+            )}
+          </AnimatedSection>
+        </PageLayout>
+      )}
+      
+      {/* Ödeme Geçmişi */}
+      {activeTab === 'payments' && (
+        <PageLayout 
+          title="Kasiyer Paneli" 
+          subtitle="Ödeme Geçmişi"
+          className="w-full"
+          showBackButton={user?.role === 'admin'}
+          backTo="/dashboard"
+          rightContent={
+            <div className="flex items-center">
+              <Button 
+                variant="ghost" 
+                size="sm" 
+                icon={<Bell />}
+                onClick={() => console.log('Bildirimler')}
+              >
+                <span className="absolute -top-1 -right-1 bg-red-500 text-white text-xs rounded-full h-5 w-5 flex items-center justify-center">
+                  {notifications.length}
+                </span>
+                <span className="sr-only">Bildirimler</span>
+              </Button>
+            </div>
+          }
+        >
+          <AnimatedSection className="space-y-6">
+            <Card>
+              <CardHeader>
+                <h2 className="text-xl font-semibold">Son Ödemeler</h2>
+              </CardHeader>
+              <CardContent>
+                <p className="text-slate-400">Ödeme geçmişi burada görüntülenecek.</p>
+              </CardContent>
+            </Card>
+          </AnimatedSection>
+        </PageLayout>
+      )}
+      
+      {/* Mobil Alt Menü */}
+      <div className="md:hidden fixed bottom-0 left-0 right-0 bg-slate-900/95 backdrop-blur-md border-t border-white/10 px-2 py-2 z-50">
+        <div className="grid grid-cols-4 gap-1">
+          {menuItems.map((item) => (
+            <button
+              key={item.id}
+              onClick={() => setActiveTab(item.id as any)}
+              className="flex flex-col items-center justify-center py-2"
+            >
+              <div className={`p-2 rounded-xl shadow-lg ${
+                activeTab === item.id
+                ? 'bg-gradient-to-r from-blue-500 to-purple-500'
+                : 'bg-slate-800/80 border border-white/10'
+              }`}>
+                <item.icon size={20} className="text-white" />
+              </div>
+              <span className="text-xs mt-1 font-medium text-white/90">{item.label}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  )
+}

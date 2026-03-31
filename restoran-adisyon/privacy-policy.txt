@@ -1,0 +1,54 @@
+# Adistow Restoran Adisyon Uygulaması Gizlilik Politikası
+
+## Giriş
+Adistow Restoran Adisyon Uygulaması, restoran işletmecileri için bir adisyon yönetim sistemi sağlar. Bu gizlilik politikası, uygulamanın nasıl veri topladığını, kullandığını ve koruduğunu açıklar.
+
+## Toplanan Veriler
+Uygulamamız aşağıdaki verileri toplar:
+- Hesap bilgileri: E-posta adresi, şifre (güvenli şekilde şifrelenir)
+- Restoran bilgileri: İsim, adres, iletişim bilgileri
+- Menü öğeleri: Ürünler, fiyatlar, kategoriler
+- Sipariş bilgileri: Masalar, siparişler, ödemeler
+- Kullanım istatistikleri: Uygulama kullanım verileri
+
+## Veri Kullanımı
+Topladığımız verileri şu amaçlarla kullanırız:
+- Restoran adisyon hizmetini sağlamak
+- Kullanıcı hesabını oluşturmak ve yönetmek
+- Uygulamanın işlevselliğini geliştirmek
+- Teknik destek sağlamak
+- Yasal yükümlülükleri yerine getirmek
+
+## Veri Paylaşımı
+Verilerinizi üçüncü taraflarla yalnızca aşağıdaki durumlarda paylaşırız:
+- Yasalar gerektirdiğinde
+- Hizmet sağlayıcılarımızla (örn. bulut depolama)
+- Açık izniniz olduğunda
+
+## Veri Güvenliği
+Verilerinizi korumak için endüstri standartlarında güvenlik önlemleri alıyoruz. Bunlar arasında veri şifreleme, güvenli sunucu altyapısı ve düzenli güvenlik denetimleri bulunur.
+
+## Kullanıcı Hakları
+Kullanıcılar aşağıdaki haklara sahiptir:
+- Kişisel verilere erişim
+- Verilerin düzeltilmesi veya silinmesi
+- Veri işlemeye itiraz etme
+- Veri taşınabilirliği
+
+## Çocuklara Yönelik Politika
+Uygulamamız 18 yaşından küçüklere yönelik değildir ve bilerek onlardan veri toplamayız.
+
+## Gizlilik Politikasında Değişiklikler
+Bu gizlilik politikası güncellenebilir. Önemli değişiklikler olduğunda kullanıcıları bilgilendireceğiz.
+
+## İletişim
+Gizlilik politikamızla ilgili sorularınız için bize ulaşın:
+info@adistow.com
+
+Son güncelleme: 18.10.2025
+
+
+
+
+
+

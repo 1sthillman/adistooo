@@ -1,0 +1,57 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Kaydırma çubuğunu gizle ama işlevselliğini koru */
+.overflow-y-auto::-webkit-scrollbar {
+  width: 0px;
+  background: transparent; /* Chrome/Safari/Webkit için görünmez yap */
+}
+
+.overflow-y-auto {
+  -ms-overflow-style: none; /* IE ve Edge için gizle */
+  scrollbar-width: none; /* Firefox için gizle */
+}
+
+/* Mobil kaydırma optimizasyonları */
+body {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
+  scroll-behavior: smooth;
+}
+
+/* Mobil optimizasyonlar için ekstra CSS sınıfları */
+@layer utilities {
+  /* Düşük maliyetli animasyonlar */
+  .animate-low-cost {
+    will-change: transform;
+    backface-visibility: hidden;
+  }
+  
+  /* İçeriği optimize et */
+  .content-optimized {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 300px;
+  }
+  
+  /* Görünür olmayan içeriği kaldır */
+  .contain-paint {
+    contain: paint;
+  }
+  
+  /* Mobil cihazlarda render optimizasyonu */
+  .render-optimized {
+    transform: translateZ(0);
+    will-change: auto !important;
+  }
+}
+
+/* Mobil cihazlar için ekstra optimizasyonlar */
+@media (max-width: 768px) {
+  html, body {
+    touch-action: manipulation;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+  }
+}

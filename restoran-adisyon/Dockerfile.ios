@@ -1,0 +1,41 @@
+FROM node:20-alpine AS builder
+
+WORKDIR /app
+COPY . .
+RUN npm ci
+RUN npm run build
+
+FROM ghcr.io/fastlanetools/fastlane:latest
+
+WORKDIR /ios-builder
+COPY --from=builder /app/dist /ios-builder/dist
+COPY --from=builder /app/ios /ios-builder/ios
+COPY --from=builder /app/capacitor.config.ts /ios-builder/capacitor.config.ts
+
+RUN mkdir -p /ios-builder/fastlane
+
+COPY <<EOF /ios-builder/fastlane/Fastfile
+default_platform(:ios)
+
+platform :ios do
+  desc "Build unsigned iOS app"
+  lane :build_unsigned do
+    build_app(
+      workspace: "ios/App/App.xcworkspace",
+      scheme: "App",
+      skip_codesigning: true,
+      skip_package_ipa: false,
+      skip_archive: false,
+      export_method: "development",
+      configuration: "Debug",
+      clean: true,
+      output_directory: "./builds",
+      output_name: "ADiSTOW.ipa"
+    )
+  end
+end
+EOF
+
+RUN mkdir -p /ios-builder/builds
+
+CMD ["fastlane", "ios", "build_unsigned"]

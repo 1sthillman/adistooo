@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">ADİSTOW</string>
+    <string name="title_activity_main">ADİSTOW</string>
+    <string name="package_name">com.adistow.app</string>
+    <string name="custom_url_scheme">com.adistow.app</string>
+</resources>

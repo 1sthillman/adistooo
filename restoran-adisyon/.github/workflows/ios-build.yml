@@ -1,0 +1,71 @@
+name: iOS Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: 'Build türü'
+        required: true
+        default: 'debug'
+        type: choice
+        options:
+          - debug
+          - release
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v3
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web app
+        run: npm run build
+
+      - name: Install iOS dependencies
+        run: |
+          npm install @capacitor/ios@5.7.8
+          npx cap sync ios
+
+      - name: Install CocoaPods
+        run: |
+          cd ios/App
+          pod install
+
+      - name: Build iOS App
+        run: |
+          cd ios/App
+          xcodebuild clean archive -workspace App.xcworkspace -scheme App -configuration ${{ github.event.inputs.build_type == 'release' && 'Release' || 'Debug' }} -archivePath App.xcarchive CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO
+
+      - name: Create IPA (Debug)
+        if: ${{ github.event.inputs.build_type == 'debug' }}
+        run: |
+          cd ios/App
+          mkdir -p Payload
+          cp -r App.xcarchive/Products/Applications/App.app Payload/
+          zip -r ADiSTOW-debug.ipa Payload
+          rm -rf Payload
+
+      - name: Create IPA (Release unsigned)
+        if: ${{ github.event.inputs.build_type == 'release' }}
+        run: |
+          cd ios/App
+          mkdir -p Payload
+          cp -r App.xcarchive/Products/Applications/App.app Payload/
+          zip -r ADiSTOW-release-unsigned.ipa Payload
+          rm -rf Payload
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v3
+        with:
+          name: ADiSTOW-ios-${{ github.event.inputs.build_type }}
+          path: ios/App/*.ipa

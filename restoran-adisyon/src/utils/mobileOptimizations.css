@@ -1,0 +1,145 @@
+/**
+ * Mobil cihazlar için optimizasyon CSS dosyası
+ */
+
+/* Genel optimizasyonlar */
+.app-background * {
+  animation-play-state: paused !important;
+  transition: none !important;
+}
+
+/* Dokunma olayları için daha büyük hedef alanları */
+button, 
+a, 
+input, 
+select, 
+.clickable {
+  min-height: 44px;
+  min-width: 44px;
+}
+
+/* Animasyon optimizasyonları */
+.animate-optimized {
+  will-change: transform;
+  transform: translateZ(0);
+  backface-visibility: hidden;
+}
+
+/* Arka planda yüklenen içerikler */
+.lazy-load {
+  content-visibility: auto;
+}
+
+/* Bellek kullanımını optimize etmek için */
+.large-container:not([data-persist]) {
+  contain: content;
+}
+
+/* Mobil cihazlar için ekstra optimizasyonlar */
+@media (max-width: 768px) {
+  html, body {
+    touch-action: manipulation; /* Dokunma olaylarını optimize et */
+    overflow-x: hidden; /* Yatay kaydırmayı engelle */
+    height: 100%; /* Viewport yüksekliği düzeltmesi */
+    -webkit-overflow-scrolling: touch !important;
+    overflow-y: auto !important;
+    position: relative !important;
+    overscroll-behavior-y: auto !important;
+  }
+
+  /* Mobil cihazlarda render performansını artır */
+  * {
+    -webkit-overflow-scrolling: touch !important; /* Daha akıcı kaydırma */
+  }
+
+  /* Kaydırma listelerini optimize et */
+  .scrollable-list,
+  .scrollable-area, 
+  .overflow-y-auto, 
+  .overflow-auto, 
+  [data-scrollable] {
+    -webkit-overflow-scrolling: touch !important;
+    overscroll-behavior: auto !important;
+    scroll-behavior: auto !important;
+    contain: content !important; /* İçeriği kapsayıcıya sınırla */
+    will-change: transform !important; /* GPU hızlandırma */
+    backface-visibility: hidden !important; /* Daha akıcı render */
+    position: relative !important;
+    transform: translateZ(0) !important;
+    touch-action: pan-y !important;
+    overflow-y: auto !important;
+    max-height: none !important;
+  }
+  
+  /* Kaydırma sırasında ekstra optimizasyon */
+  .is-scrolling .animate,
+  .is-scrolling .animate-optimized,
+  .is-scrolling [data-animate] {
+    animation-play-state: paused !important;
+    transition: none !important;
+  }
+  
+  /* Dokunma alanları için aşırı performans ayarları */
+  .scrollable-area, 
+  .overflow-y-auto, 
+  .overflow-auto, 
+  [data-scrollable] {
+    touch-action: pan-y !important; 
+    transform: translateZ(0) !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    overscroll-behavior: auto !important;
+  }
+  
+  /* 100vh düzeltmesi - mobil tarayıcılarda viewport hesaplama sorunu çözümü */
+  .full-height, .h-screen, [data-full-height] {
+    height: 100% !important;
+    height: -webkit-fill-available !important;
+    height: -moz-available !important;
+    height: stretch !important;
+  }
+  
+  /* Kasiyer paneli özel düzeltmeleri */
+  .PageLayout {
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    height: auto !important;
+    min-height: 100vh !important;
+    position: relative !important;
+  }
+  
+  /* Tüm sayfalar için kaydırma düzeltmesi */
+  #root {
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    height: auto !important;
+    min-height: 100vh !important;
+    touch-action: pan-y !important;
+    position: relative !important;
+  }
+  
+  /* Mobil için body ve html düzeltmeleri */
+  body, html {
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    height: 100% !important;
+    position: relative !important;
+    touch-action: pan-y !important;
+    overscroll-behavior-y: auto !important;
+  }
+}
+
+/* Sayfa geçişleri için düşük maliyetli animasyonlar */
+.page-transition {
+  transition: opacity 0.3s ease-in-out !important;
+}
+
+/* Yüksek performanslı gölgeler */
+.optimized-shadow {
+  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
+}
+
+/* Yüksek performanslı bulanıklık */
+.optimized-blur {
+  backdrop-filter: blur(4px);
+}
